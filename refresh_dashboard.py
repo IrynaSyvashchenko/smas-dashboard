@@ -1345,7 +1345,9 @@ def fetch_raw_map(barca_camps=frozenset()):
         _nb_fb = [r.get("id") for r in fetch_sheet_rows(ss=NB_SS, sheet="__no_such_tab__")[:5]]
     except Exception:
         _nb_fb = None
-    for _t in ("fb3", "fb6"):   # fb6 — перший експорт форми 6.11.26_Tanya_Paris_НВ, схована 07.11
+    # fb6 — перший експорт форми 6.11.26_Tanya_Paris_НВ, схована 07.11;
+    # fb4 — стара форма Мінська 16.10_Minsk_SMAS_zona_Telegram1, схована ~25.11 (ліди йшли ще до 30.11)
+    for _t in ("fb3", "fb4", "fb6"):
         if _t in nb_seen:
             continue
         try:
