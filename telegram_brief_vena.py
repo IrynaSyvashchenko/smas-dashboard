@@ -191,6 +191,17 @@ def token_warn(d):
         return "🔑 Токен Meta закінчується %s (через %d дн.) — онови заздалегідь.\n\n" % (str(tk.get("expires") or "")[:10], dl)
     return ""
 
+def keycrm_warn(d):
+    """KeyCRM не віддає статуси: записи в брифі застиглі (27–30.11 так було три дні непомітно)."""
+    ks = d.get("keycrmStatus") or {}
+    if ks.get("ok") is not False:
+        return ""
+    last = str(ks.get("lastOk") or "")[:16].replace("T", " ")
+    if ks.get("auth"):
+        return ("🗂 KeyCRM: ключ API недійсний (HTTP 401) — записи нижче застиглі на %s, квіз не створює картки. "
+                "Встав чинний ключ у GitHub Secrets KEYCRM_KEY і у Властивості скрипту квізу.\n\n" % (last or "?"))
+    return "🗂 KeyCRM не відповідає (%s) — записи нижче застиглі на %s.\n\n" % (ks.get("err") or "помилка", last or "?")
+
 def adsquiz_warn(d):
     """Залишок лідів плану ADSQuiz: <=3 — час переставити квіз-оголошення на новий квіз."""
     aq = d.get("adsquiz") or {}
@@ -236,7 +247,7 @@ def main():
         if sent_day() == day.isoformat():
             print("skip: brief for %s already sent" % day)
             return
-    text = token_warn(d) + adsquiz_warn(d) + datacheck_warn(d) + build(d, use_today=use_today)
+    text = token_warn(d) + keycrm_warn(d) + adsquiz_warn(d) + datacheck_warn(d) + build(d, use_today=use_today)
     send(text)
     print("sent, %d chars" % len(text))
     if not manual:

@@ -617,6 +617,10 @@ def fetch_keycrm():
     for c in cards:
         m = card_manager(c)
         ph = card_phone(c)
+        if m == "Инста Стамбул" and not ph and c.get("id"):
+            # картка з переписки Direct («Чат з …») телефону не має — рахуємо її за id картки
+            # (30.11: 4 записи Стамбула в KeyCRM, на дашборді 0, бо картки без телефону відкидались)
+            ph = "kc%s" % c["id"]
         if not m or not ph:
             continue
         ct = _kyiv_iso(c.get("created_at"))
@@ -700,6 +704,8 @@ def _tally_manager(rows, today, raw_idx):
     seen = {}
     for i, r in enumerate(rows):
         ph = phone9(_phone_of(r))
+        if not ph and r.get("_crm") and str(r.get("phone_number") or "").startswith("kc"):
+            ph = r["phone_number"]           # Direct-картка KeyCRM без телефону (ключ = id картки)
         if not ph:
             continue
         seen[(ph, filled[i])] = (r, filled[i])
@@ -1154,7 +1160,7 @@ def main():
     if _raw_missing:
         print("СИРІ ВКЛАДКИ НЕ ПРОЧИТАЛИСЬ:", ", ".join(_raw_missing), "-> ад-сети/креативи лишаю попередні")
     # ---- KeyCRM: статуси нових лідів (з 16.11) адміни ставлять там ----
-    crm_rows, crm_stats, crm_failed = None, {}, False
+    crm_rows, crm_stats, crm_failed, crm_err = None, {}, False, ""
     try:
         crm_rows, crm_hits, crm_stats = fetch_keycrm()
         for _ph, _h in (crm_hits or {}).items():
@@ -1162,7 +1168,28 @@ def main():
                 raw_idx[_ph] = _h
     except Exception as e:
         crm_failed = True
-        print("KeyCRM FAIL -> записи й ад-сети лишаю з минулого запуску:", str(e)[:160])
+        crm_err = str(e)[:160]
+        print("KeyCRM FAIL -> записи й ад-сети лишаю з минулого запуску:", crm_err)
+    # Стан KeyCRM для алерту на сайті й у брифі. 27–30.11 ключ віддавав HTTP 401 три дні,
+    # а дашборд мовчки показував записи станом на 27.11 (у _diag лише ланцюжок "failed").
+    _prev_ks = cur.get("keycrmStatus") or {}
+    _prev_kc = (cur.get("_diag") or {}).get("keycrm")
+    _kc_good = _prev_kc
+    while isinstance(_kc_good, dict) and _kc_good.get("failed"):
+        _kc_good = _kc_good.get("stats") if "stats" in _kc_good else _kc_good.get("prev")
+    _kc_good = _kc_good if isinstance(_kc_good, dict) else {}
+    _kc_prev_failed = (_prev_ks.get("ok") is False) or bool(isinstance(_prev_kc, dict) and _prev_kc.get("failed"))
+    if not KEYCRM_KEY:
+        out["keycrmStatus"] = {"off": True}
+    elif crm_failed:
+        _last_ok = _prev_ks.get("lastOk") or max(
+            [str(v.get("last") or "") for v in _kc_good.values() if isinstance(v, dict)] or [""])
+        out["keycrmStatus"] = {"ok": False, "err": crm_err,
+                               "since": (_prev_ks.get("since") if _prev_ks.get("ok") is False else "")
+                                        or out["updated"],
+                               "lastOk": _last_ok, "auth": " 401" in crm_err or " 403" in crm_err}
+    else:
+        out["keycrmStatus"] = {"ok": True, "lastOk": out["updated"]}
     if crm_failed:
         bk = None                        # без KeyCRM нові записи «зникли б» — краще старі числа
         _raw_missing = (_raw_missing or []) + ["KeyCRM"]
@@ -1199,7 +1226,8 @@ def main():
             node["bookingsDay"] = [_bd.get(d, 0) for d in node.get("dates", [])]
             booked_set = set(v["booked_keys"])
             mreg = dict(reg.get(m) or {})
-            migrate = m not in reg
+            # після збою KeyCRM записи за дні простою приходять пачкою — це не «нові сьогодні»
+            migrate = m not in reg or _kc_prev_failed
             for kk in booked_set:
                 if kk not in mreg:
                     mreg[kk] = "" if migrate else today_local
@@ -1227,6 +1255,8 @@ def main():
                     _raw_last[_m] = _ct
             chk = {}
             for m, v in bk.items():
+                if m.startswith("Инста"):
+                    continue             # переписки Direct до оголошень не привʼязуються — це не збій
                 n = k = nb = kb = 0
                 for L in v.get("leadsQ", []):
                     if not L.get("cd") or L["cd"] < _d7:
@@ -1335,7 +1365,8 @@ def main():
     # при збої зберігаємо попередній список вкладок, щоб наступний запуск знову звіряв з повним набором
     out["_diag"] = {"rawTabs": (dict(((cur.get("_diag") or {}).get("rawTabs") or {}), **raw_stats)
                                 if _raw_missing else raw_stats),
-                    "keycrm": ({"failed": True, "prev": (cur.get("_diag") or {}).get("keycrm")}
+                    # при збої — останні добрі stats (без вкладеного ланцюжка "prev", що ріс щозапуску)
+                    "keycrm": ({"failed": True, "err": crm_err, "stats": _kc_good}
                                if crm_failed else (crm_stats if KEYCRM_KEY else {"off": True}))}
     # залишок лідів плану ADSQuiz (див. ADSQUIZ_PLAN); None, якщо квіз-лист не прочитався
     _qs = (raw_stats.get("Квіз Ирина") or {}).get("since_base")
