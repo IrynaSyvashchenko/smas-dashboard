@@ -28,6 +28,8 @@ concurrency:
 jobs:
   refresh:
     runs-on: ubuntu-latest
+    # 30.11: запуск висів 50+ хв і блокував чергу (без ліміту GitHub чекає 6 год); звичайний запуск 1–10 хв
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -43,7 +45,7 @@ jobs:
           SHEETS_URL: ${{ secrets.SHEETS_URL }}
           SHEETS_KEY: ${{ secrets.SHEETS_KEY }}
           KEYCRM_KEY: ${{ secrets.KEYCRM_KEY }}
-        run: python refresh_vena.py
+        run: python -u refresh_vena.py
 
       - name: Commit if changed
         run: |
