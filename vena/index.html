@@ -358,6 +358,14 @@ fetch('data.json?t='+Date.now()).then(r=>r.json()).then(D=>{
     } else if(tk.daysLeft!=null&&tk.daysLeft<=7){
       A.push(['warn',`🔑 Токен Meta закінчується <b>${tkDate}</b> (через ${tk.daysLeft} дн.) — онови заздалегідь: Graph API Explorer → Generate → Extend → GitHub Secrets → META_TOKEN.`]);
     }
+    // KeyCRM: статуси нових лідів адміни ставлять там. Без нього записи застигають, а сторінка виглядає живою
+    // (27–30.11 ключ віддавав 401 три дні, і ніхто не бачив).
+    const ks=D.keycrmStatus||{};
+    if(ks.ok===false){
+      const fmt=s=>{const t=new Date(s);return isNaN(t)?String(s||'').slice(0,16).replace('T',' '):t.toLocaleString('uk-UA',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});};
+      const why=ks.auth?'ключ API недійсний (HTTP 401) — його перевипустили або видалили':'KeyCRM не відповідає ('+(ks.err||'помилка')+')';
+      A.push(['bad',`🗂 <b>KeyCRM не віддає статуси лідів</b> — ${why}. Записи, ціна запису й таблиці ад-сетів/креативів застигли на стані <b>${ks.lastOk?fmt(ks.lastOk):'—'}</b>.${ks.auth?' Скопіюй чинний ключ у KeyCRM (Налаштування → API) і встав у GitHub → Settings → Secrets → <b>KEYCRM_KEY</b> та у Властивості скрипту квізу (KEYCRM_KEY) — квіз теж не створює картки.':''}`]);
+    }
     // Перевірка повноти даних: ліди CRM за 7 днів без привʼязки до оголошення (сира вкладка не оновлюється)
     const DC=D.dataCheck||{};
     for(const [m,c] of Object.entries(DC)){
