@@ -427,9 +427,9 @@ STATUS_FIELDS = ["первый_звонок", "первое_сообщение",
                  "третий_звонок", "третье_сообщение", "третье_сообщение_",
                  "написал_на_whatsapp", "написал_на_whatsapp_1", "написал_на_whatsapp_2", "lead_status"]
 
-def http_json(url):
+def http_json(url, timeout=180):
     req = urllib.request.Request(url, headers={"User-Agent": "smas-dashboard-refresh"})
-    with urllib.request.urlopen(req, timeout=180) as r:
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.load(r)
 
 def windsor(connector, fields, dfrom=None, dto=None, flt=None):
@@ -829,6 +829,8 @@ def _strip_id_prefix(v):
 
 _SHEET_CACHE = {}
 
+BRIDGE_TIMEOUT = 60   # с на одну спробу читання вкладки через Apps Script-міст
+
 def fetch_sheet_rows(gid=None, ss=None, sheet=None):
     """Читає вкладку через Apps Script-міст (за gid або за НАЗВОЮ вкладки, з
     будь-якої таблиці, до якої Ірина має доступ). Повертає список dict-ів з
@@ -850,7 +852,10 @@ def fetch_sheet_rows(gid=None, ss=None, sheet=None):
     payload = None; last_err = None
     for _att in range(5):
         try:
-            payload = http_json(url)       # Apps Script віддає 302 -> urllib йде за ним сам
+            # 30.11: сам doGet моста виконується за 1–5 с, але Google інколи не віддає відповідь —
+            # клієнт чекав повні 180 с на КОЖНУ таку спробу (проміжки ~3 хв 08 с у Executions),
+            # прогони йшли 33–36 хв і висіли годинами. 60 с з запасом покривають найбільші вкладки.
+            payload = http_json(url, timeout=BRIDGE_TIMEOUT)   # Apps Script віддає 302 -> urllib йде за ним сам
             break
         except urllib.error.HTTPError as e:
             body = ""
@@ -1216,7 +1221,8 @@ def fetch_raw_map(barca_camps=frozenset()):
         _lastc = max((str(r.get("created_time") or "")[:10] for r in rows_all), default="")
         RAW_STATS[tabname] = {"rows": len(rows_all), "last_lead": _lastc}
         for r in rows_all:
-            ph     = phone9(r.get("phone_number"))
+            # російськомовні форми (Мінськ 21.11_…_RU -> mFb) пишуть телефон у «номер_телефона»
+            ph     = phone9(r.get("phone_number") or r.get("номер_телефона"))
             ad_id  = _strip_id_prefix(r.get("ad_id"))
             as_id  = _strip_id_prefix(r.get("adset_id"))
             if BROKEN_AD in ad_id: ad_id = ""    # Meta не віддала ad_id через права
