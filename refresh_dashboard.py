@@ -367,7 +367,9 @@ MANAGER_GID = {"Диана": "1178192251", "Таня": "1053387771",
 # при дублі виграє рядок із записом (див. compute_bookings).
 NEW_SS = "14ExTAs7xK6Dsfe-UxUP-4r3wLJK8Wb0jcCP7PscVq5I"
 # сирі вкладки нової таблиці, які адмін ховає (htmlview їх не показує) — читаємо за назвою
-NEW_HIDDEN_RAW = ("fb1", "fb2", "fb3", "fb5", "fb8", "fbS", "fbMI", "fbTI")
+NEW_HIDDEN_RAW = ("fb1", "fb2", "fb3", "fb5", "fb8", "fbS", "fbMI", "fbTI",
+                  # 03.12.2026 адмін сховала живий експорт форми 6.11.26_Tanya_Paris і Noel-форми Тані
+                  "6.11.26_Tanya_Paris (3)", "HNfb1")
 # Менеджер переймає РК попередника: (від кого, з дати ліда). Ліди з цієї дати, що лишились
 # у CRM-вкладці попередника, доливаються до власної вкладки наступника (MANAGER_GID);
 # у наступника рахуються лише ліди з цієї дати.
@@ -379,7 +381,8 @@ MANAGER_EXTRA_SHEETS = {
     "Алиса": ("Алиса Ирина модель", (NEW_SS, "1047608348")),   # модельна РК + нова табл.
     "Диана": ((NEW_SS, "493354310"),),
     "Даша":  ((NEW_SS, "836776554"),),
-    "Таня":  ((NEW_SS, "1742565478"), (NEW_SS, "2118300075")),  # «Таня Ирина» + «Таня Ирина2»
+    "Таня":  ((NEW_SS, "1742565478"), (NEW_SS, "2118300075"),   # «Таня Ирина» + «Таня Ирина2»
+              (NEW_SS, "1499537031")),                         # «Таня Ирина новый год» (Noel-ліди, з 02.12)
     "Саида": ((NEW_SS, "1421384863"),),
     "Мага":  ((NEW_SS, "2146418607"),),
 }
@@ -1202,7 +1205,7 @@ def period_metrics(periods):
             out.setdefault(m, {})[key] = rate_metrics(a["imp"], a["clicks"], a["spend"], a["reach"])
     return out
 
-def fetch_raw_map(barca_camps=frozenset()):
+def fetch_raw_map(barca_camps=frozenset(), prev_tabs=()):
     """phone9 -> {m, ad_id, adset_id, ad, adset} із сирих вкладок.
 
     ВАЖЛИВО: зв'язуємо по ID, а не по НАЗВІ. У сирій вкладці лежить назва ад-сета
@@ -1307,6 +1310,23 @@ def fetch_raw_map(barca_camps=frozenset()):
             _ingest(_rows, None, "new:" + _t)
         except Exception as e:
             print("  нова прихована вкладка", _t, "->", str(e)[:60])
+    # 03.12.2026: адмін ховає вкладки знову й знову. Вкладку, яку пайплайн хоч раз бачив
+    # (ключ «new:…» у _diag.rawTabs попереднього data.json), читаємо за назвою й далі,
+    # навіть якщо її сховали, — інакше записи менеджера тихо злітають з ад-сетів.
+    for _k in prev_tabs:
+        if not str(_k).startswith("new:"):
+            continue
+        _t = str(_k)[4:]
+        if _t in new_seen or _t in NEW_HIDDEN_RAW:
+            continue
+        try:
+            _rows = fetch_sheet_rows(ss=NEW_SS, sheet=_t)
+            if _fallback is not None and [r.get("id") for r in _rows[:5]] == _fallback:
+                continue
+            _ingest(_rows, None, "new:" + _t)
+            print("  прихована (запам'ятована) вкладка new:%s -> %d рядків" % (_t, len(_rows)))
+        except Exception as e:
+            print("  запам'ятована вкладка", _t, "->", str(e)[:60])
     # Даник (стара форма, 12–23.09) і Сюзанна (нова форма, з 24.09) — одна РК, різні вкладки
     for _gid, _tab, _mgr in (("130416952", "danik:fbD", "Даник"), ("1482232096", "danik:fb3", "Сюзанна")):
         try:
@@ -1353,7 +1373,9 @@ def fetch_raw_map(barca_camps=frozenset()):
         _nb_fb = None
     # fb6 — перший експорт форми 6.11.26_Tanya_Paris_НВ, схована 07.11;
     # fb4 — стара форма Мінська 16.10_Minsk_SMAS_zona_Telegram1, схована ~25.11 (ліди йшли ще до 30.11)
-    for _t in ("fb3", "fb4", "fb6"):
+    # 6.11.26_Tanya_Paris_НВ — живий експорт тієї ж форми, схований 03.12 (дублює fb6)
+    _nb_hidden = ("fb3", "fb4", "fb6", "6.11.26_Tanya_Paris_НВ")
+    for _t in _nb_hidden:
         if _t in nb_seen:
             continue
         try:
@@ -1363,6 +1385,21 @@ def fetch_raw_map(barca_camps=frozenset()):
             _ingest(_rows, None, "nb:" + _t)
         except Exception as e:
             print("  НВ прихована вкладка", _t, "->", str(e)[:60])
+    # як і в новій таблиці: раз бачена вкладка НВ читається за назвою й після приховування
+    for _k in prev_tabs:
+        if not str(_k).startswith("nb:"):
+            continue
+        _t = str(_k)[3:]
+        if _t in nb_seen or _t in _nb_hidden or _t in ("fb1", "fb2"):
+            continue
+        try:
+            _rows = fetch_sheet_rows(ss=NB_SS, sheet=_t)
+            if _nb_fb is not None and [r.get("id") for r in _rows[:5]] == _nb_fb:
+                continue
+            _ingest(_rows, None, "nb:" + _t)
+            print("  прихована (запам'ятована) вкладка nb:%s -> %d рядків" % (_t, len(_rows)))
+        except Exception as e:
+            print("  запам'ятована вкладка НВ", _t, "->", str(e)[:60])
     raw_ok = [m for m, c in got.items() if c > 0]
     # Барселона (окрема таблиця, прив'язка тільки по кампаніях Ірини)
     try:
@@ -2493,7 +2530,8 @@ def main():
         print("period metrics failed -> skipping:", e)
 
     try:
-        raw_map, raw_ok = fetch_raw_map(barca_camps)
+        _prev_tabs = list(((cur.get("_diag") or {}).get("rawTabs") or {}).keys())
+        raw_map, raw_ok = fetch_raw_map(barca_camps, _prev_tabs)
     except Exception as e:
         print("raw map failed:", e); raw_map, raw_ok = {}, []
 
