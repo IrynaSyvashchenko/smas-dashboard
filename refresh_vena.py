@@ -52,6 +52,10 @@ KEYCRM_PIPE  = {1: "СМАС Харків", 9: "СМАС Київ", 10: "Тер�
                 13: "Стамбул", 14: "Стомат Київ", 15: "Стомат Львів"}
 GRAPH_API  = "https://graph.facebook.com/v21.0"
 ACCOUNT    = "1483053046124984"          # кабінет ad5 (Анна Олеговна)
+# 09.12: Відень переїжджає з ad5 у новий кабінет ad6 (РК 8.12_Vienna_smas_ad6) — тягнемо обидва.
+# ad6 живе в поясі Asia/Istanbul: денні рядки insights там на годину зсунуті проти Києва (прийнятно).
+# Збій додаткового кабінету НЕ валить дашборд: його рядки пропускаються, причина — у лозі.
+ACCOUNTS   = [ACCOUNT, "1667718068170132"]   # ad5, ad6
 DATE_FROM  = "2026-08-15"                # старт Ірини в цьому кабінеті
 TZ         = _eu_zone("Europe/Kyiv", 2)   # Київ: літо +3 / зима +2 (фіксований +3 після 25.10 зсував добу)
 TODAY      = datetime.datetime.now(TZ).date().isoformat()
@@ -258,7 +262,18 @@ def graph_rows(fields, dfrom, dto):
               "limit": "500", "access_token": META_TOKEN}
     if daily:
         params["time_increment"] = "1"
-    url = "%s/act_%s/insights?%s" % (GRAPH_API, ACCOUNT, urllib.parse.urlencode(params))
+    out = []
+    for acc in ACCOUNTS:
+        try:
+            out += _graph_rows_acc(acc, params, daily)
+        except Exception as e:
+            if acc == ACCOUNT:
+                raise
+            print("  meta act_%s FAIL (кабінет пропущено):" % acc, str(e)[:300])
+    return out
+
+def _graph_rows_acc(acc, params, daily):
+    url = "%s/act_%s/insights?%s" % (GRAPH_API, acc, urllib.parse.urlencode(params))
     out = []
     while url:
         try:
@@ -375,12 +390,21 @@ def _graph_all(edge, fields, extra=None):
     params = {"fields": fields, "limit": "200", "access_token": META_TOKEN}
     if extra:
         params.update(extra)
-    url = "%s/act_%s/%s?%s" % (GRAPH_API, ACCOUNT, edge, urllib.parse.urlencode(params))
     out = []
-    while url:
-        payload = http_json(url)
-        out += payload.get("data", [])
-        url = (payload.get("paging") or {}).get("next")
+    for acc in ACCOUNTS:
+        url = "%s/act_%s/%s?%s" % (GRAPH_API, acc, edge, urllib.parse.urlencode(params))
+        got = []
+        try:
+            while url:
+                payload = http_json(url)
+                got += payload.get("data", [])
+                url = (payload.get("paging") or {}).get("next")
+        except Exception as e:
+            if acc == ACCOUNT:
+                raise
+            print("  %s act_%s FAIL (кабінет пропущено):" % (edge, acc), str(e)[:200])
+            continue
+        out += got
     return out
 
 # ---------------- Google-таблиця через міст ----------------
@@ -889,16 +913,22 @@ def fetch_rankings(dfrom, dto):
     params = {"level": "ad", "fields": "ad_id," + ",".join(RANK_FIELDS),
               "time_range": json.dumps({"since": dfrom, "until": dto}),
               "limit": "500", "access_token": META_TOKEN}
-    url = "%s/act_%s/insights?%s" % (GRAPH_API, ACCOUNT, urllib.parse.urlencode(params))
     out = {}
-    while url:
-        payload = http_json(url)
-        for r in payload.get("data", []):
-            rk = {f[0]: r.get(f) for f in RANK_FIELDS
-                  if r.get(f) and r.get(f) != "UNKNOWN"}   # q / e / c
-            if rk and r.get("ad_id"):
-                out[str(r["ad_id"])] = rk
-        url = (payload.get("paging") or {}).get("next")
+    for acc in ACCOUNTS:
+        url = "%s/act_%s/insights?%s" % (GRAPH_API, acc, urllib.parse.urlencode(params))
+        try:
+            while url:
+                payload = http_json(url)
+                for r in payload.get("data", []):
+                    rk = {f[0]: r.get(f) for f in RANK_FIELDS
+                          if r.get(f) and r.get(f) != "UNKNOWN"}   # q / e / c
+                    if rk and r.get("ad_id"):
+                        out[str(r["ad_id"])] = rk
+                url = (payload.get("paging") or {}).get("next")
+        except Exception as e:
+            if acc == ACCOUNT:
+                raise
+            print("  rankings act_%s FAIL (кабінет пропущено):" % acc, str(e)[:200])
     return out
 
 def build_creatives(periods, bk, raw_map):
@@ -1015,8 +1045,8 @@ def _budget_amt(v):
 def fetch_scaling():
     if not META_TOKEN:
         return None
-    adsets = _graph_all("adsets", "id,name,daily_budget,effective_status,created_time,"
-                                  "campaign{id,name,daily_budget}")
+    adsets = _graph_all("adsets", "id,name,daily_budget,lifetime_budget,start_time,end_time,"
+                                  "effective_status,created_time,campaign{id,name,daily_budget}")
     events = {}
     try:
         for ev in _graph_all("activities", "event_time,event_type,object_id,extra_data",
@@ -1050,6 +1080,15 @@ def fetch_scaling():
         b = a.get("daily_budget"); lvl = "adset"; evt_id = str(a.get("id"))
         if not num(b) and num(camp.get("daily_budget")):
             b = camp.get("daily_budget"); lvl = "campaign"; evt_id = str(camp.get("id"))
+        if not num(b) and num(a.get("lifetime_budget")):
+            # бюджет на термін -> рівний еквівалент на день (lifetime ÷ днів між start і end)
+            try:
+                p = lambda s: datetime.datetime.strptime(str(s)[:19], "%Y-%m-%dT%H:%M:%S")
+                days = (p(a.get("end_time")) - p(a.get("start_time"))).total_seconds() / 86400.0
+                if days > 0:
+                    b = num(a.get("lifetime_budget")) / days; lvl = "lifetime"
+            except Exception:
+                pass
         ev = events.get(evt_id)
         chg = None
         if ev:
@@ -1093,7 +1132,7 @@ def main():
     # тому чесно позначаємо «stale» — сайт і бриф покажуть алерт замість тихого замерзання
     out["metaSource"] = "graph" if rows is not None else "graph-stale"
     out["metaToken"]  = meta_token_info()
-    out["periodNote"] = "кабінет ad5 · дані з 15.08 (старт Ірини) · оновлюється кожні 2 год"
+    out["periodNote"] = "кабінети ad5 + ad6 · дані з 15.08 (старт Ірини) · оновлюється кожні 2 год"
 
     if rows is not None:
         lead_spend = {m: {} for m in out["managers"]}
