@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Вечірній Telegram-бриф по кабінету ad5: Стомат Київ + Стомат Квіз, СМАС Відень/Київ/Тернопіль.
+"""Вечірній Telegram-бриф по кабінетах ad5 + ad6: Стомат Київ + Стомат Квіз, СМАС Відень/Київ/Тернопіль.
 
 Запускається з GitHub Actions після кожного «Refresh vena dashboard (ad5)»
 (workflow_run), але шле ЛИШЕ раз на день — після першого вечірнього оновлення (з 22:00
@@ -52,7 +52,7 @@ def build(d, use_today=True):
     try:
         ut = datetime.datetime.fromisoformat(upd)
         if (datetime.datetime.now(datetime.timezone.utc) - ut).total_seconds() > 15 * 3600:
-            return "⚠️ Дашборд ad5 не оновлюється з %s, перевір GitHub Actions" % upd
+            return "⚠️ Дашборд /vena/ (ad5 + ad6) не оновлюється з %s, перевір GitHub Actions" % upd
     except Exception:
         pass
 
@@ -79,7 +79,7 @@ def build(d, use_today=True):
 
     cpa = ("$%.2f" % (tsp / tbk)) if tbk else "—"
     hdr = "сьогодні" if use_today else "вчора"
-    L = ["🦷 Кабінет ad5 за %s (%s)" % (hdr, rday.strftime("%d.%m")),
+    L = ["🦷 Кабінети ad5 + ad6 за %s (%s)" % (hdr, rday.strftime("%d.%m")),
          "Разом: $%.0f · %d лідів · %d записів · CPA %s" % (tsp, tld, tbk, cpa), ""]
     for m, sp, ld, bk in rows:
         cpl = (" (лід $%.2f)" % (sp / ld)) if ld else ""

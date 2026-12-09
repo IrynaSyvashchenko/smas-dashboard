@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Дашборд №2: кабінет ad5 (act_1483053046124984) — Стомат Київ (вініри) + СМАС Відень
-(+ майбутні СМАС Київ / Тернопіль). Окремий конвеєр, той самий принцип, що й
+Дашборд №2: кабінети ad5 (act_1483053046124984) і ad6 (act_1667718068170132) — Стомат Київ
+(вініри) + СМАС Відень (+ майбутні СМАС Київ / Тернопіль). Окремий конвеєр, той самий принцип, що й
 refresh_dashboard.py: Meta Graph API (METAТОКEN) + Google-таблиця «Лиды Анна Олеговна»
 через Apps Script-міст. Пише vena/data.json.
 
@@ -55,7 +55,14 @@ ACCOUNT    = "1483053046124984"          # кабінет ad5 (Анна Олег
 # 09.12: Відень переїжджає з ad5 у новий кабінет ad6 (РК 8.12_Vienna_smas_ad6) — тягнемо обидва.
 # ad6 живе в поясі Asia/Istanbul: денні рядки insights там на годину зсунуті проти Києва (прийнятно).
 # Збій додаткового кабінету НЕ валить дашборд: його рядки пропускаються, причина — у лозі.
+# 09.12: у ad6 також стомат Київ — РК 8.12_stomatologia_Kyiv (лід-форма 8.12_board_25-45_W,
+# форма та сама 14.08_Kyiv_vinery_1q + квіз-ад-сет 8.12_quiz_…). Назви за тими ж правилами,
+# тож картки «Стомат Київ» / «Стомат Квіз» зводять обидва кабінети без окремої логіки.
 ACCOUNTS   = [ACCOUNT, "1667718068170132"]   # ad5, ad6
+# З якої дати в додатковому кабінеті взагалі є дані (ad6 створено 08.12): старіші дні не питаємо,
+# а періоди цілком до цієї дати (минулий місяць) для нього пропускаються.
+ACC_SINCE  = {"1667718068170132": "2026-12-08"}
+DAILY_FIX_MAX_DAYS = 62    # стеля поденного перезапиту (див. _fix_daily_spend)
 DATE_FROM  = "2026-08-15"                # старт Ірини в цьому кабінеті
 TZ         = _eu_zone("Europe/Kyiv", 2)   # Київ: літо +3 / зима +2 (фіксований +3 після 25.10 зсував добу)
 TODAY      = datetime.datetime.now(TZ).date().isoformat()
@@ -264,8 +271,15 @@ def graph_rows(fields, dfrom, dto):
         params["time_increment"] = "1"
     out = []
     for acc in ACCOUNTS:
+        a_from = max(dfrom, ACC_SINCE.get(acc, dfrom))
+        if a_from > dto:
+            continue                       # кабінету в цьому періоді ще не було
+        p = dict(params, time_range=json.dumps({"since": a_from, "until": dto}))
         try:
-            out += _graph_rows_acc(acc, params, daily)
+            got = _graph_rows_acc(acc, p, daily)
+            if daily and acc != ACCOUNT:
+                got = _fix_daily_spend(acc, p, got, a_from, dto)
+            out += got
         except Exception as e:
             if acc == ACCOUNT:
                 raise
@@ -299,6 +313,27 @@ def _graph_rows_acc(acc, params, daily):
             out.append(row)
         url = (payload.get("paging") or {}).get("next")
     return out
+
+def _fix_daily_spend(acc, params, rows, dfrom, dto):
+    """Граблі Meta (21.10, кабінет 1 і НВ): insights з time_increment=1 на діапазон від 2 днів
+    інколи віддає spend=0 при правильних лідах; один день або запит без розбивки — правильні.
+    ad5 не зачеплений, ad6 — новий і неперевірений, тож для додаткових кабінетів звіряємо суму
+    поденних витрат з одним запитом без розбивки. Розбіжність -> перезапит кожного дня окремо
+    (останні DAILY_FIX_MAX_DAYS днів; старші лишаються як є)."""
+    if dfrom >= dto:
+        return rows                        # один день — бага немає
+    p_tot = {k: v for k, v in params.items() if k != "time_increment"}
+    tot = sum(num(r.get("spend")) for r in _graph_rows_acc(acc, p_tot, False))
+    day_sum = sum(num(r.get("spend")) for r in rows)
+    if abs(tot - day_sum) <= max(0.05, tot * 0.01):
+        return rows
+    days = daterange(dfrom, dto)[-DAILY_FIX_MAX_DAYS:]
+    print("  meta act_%s: поденно $%.2f, разом $%.2f (баг time_increment=1) -> перезапит по днях: %d"
+          % (acc, day_sum, tot, len(days)))
+    fixed = [r for r in rows if str(r.get("date") or "") < days[0]]
+    for d in days:
+        fixed += _graph_rows_acc(acc, dict(params, time_range=json.dumps({"since": d, "until": d})), True)
+    return fixed
 
 def meta_rows(fields, dfrom, dto):
     if not META_TOKEN:
@@ -855,6 +890,13 @@ def build_adsets(periods, bk, raw_map):
                 for a_id, nm in quiz_ids.items():
                     if nm.strip().lower() == want:
                         return a_id
+                # utm_term не оновили після перейменування ад-сета (ad6: utm_term
+                # 8.12_quiz_adv_right_bank…, ад-сет 8.12_quiz_NY_right_bank…) -> єдиний
+                # квіз-ад-сет з тим самим датним префіксом «dd.mm_»
+                wd = _name_date(want)
+                same = [a_id for a_id, nm in quiz_ids.items() if wd and _name_date(nm) == wd]
+                if len(same) == 1:
+                    return same[0]
             if len(quiz_ids) == 1:
                 return next(iter(quiz_ids))
             return _pick_by_date(list(quiz_ids), lambda a: quiz_ids[a], cd)
@@ -969,6 +1011,9 @@ def build_creatives(periods, bk, raw_map):
                 if wantset:
                     c2 = [a_id for a_id in cands
                           if str(agg[a_id].get("adset") or "").strip().lower() == wantset]
+                    if not c2 and _name_date(wantset):   # застарілий utm_term -> датний префікс
+                        c2 = [a_id for a_id in cands
+                              if _name_date(agg[a_id].get("adset")) == _name_date(wantset)]
                     if c2:
                         cands = c2
             if len(cands) > 1:
