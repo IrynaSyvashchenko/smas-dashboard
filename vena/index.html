@@ -186,20 +186,22 @@ fetch('data.json?t='+Date.now()).then(r=>r.json()).then(D=>{
   // fallback на стару формулу для data.json без цього поля
   const perB=Object.entries(M).map(([n,m])=>({n,c:m.bookingsToday??((m.bookings1d??0)+(m.bookingsOld1d??0))})).filter(x=>x.c>0).sort((a,b)=>b.c-a.c);
   const tB=perB.reduce((s,x)=>s+x.c,0);
-  const bookStr=tB?`<b>${tB}</b> — ${perB.map(x=>`${x.n} <b>${x.c}</b>`).join(' · ')}`:'<b>0</b>';
   // знято за день: позначки запису, які менеджери прибрали/змінили сьогодні
   // (скасування, «уже записана») — пояснює, чому «нових записів» могло поменшати
   const remB=Object.entries(M).map(([n,m])=>({n,c:m.bookingsRemovedToday||0})).filter(x=>x.c>0).sort((a,b)=>b.c-a.c);
   const tR=remB.reduce((s,x)=>s+x.c,0);
   const remStr=tR?` · знято позначок за день: <b>−${tR}</b> (${remB.map(x=>`${x.n} ${x.c}`).join(' · ')})`:'';
-  // розбивка сьогоднішнього дня по менеджерах: ліди + скільки вже відкручено
+  // розбивка сьогоднішнього дня по напрямках ОДНИМ рядком (Ірина 09.12): записи + ліди +
+  // ціна ліда + скільки вже відкручено — поруч, а не двома окремими списками
+  const bOf=Object.fromEntries(perB.map(x=>[x.n,x.c]));
   const perT=Object.entries(M).map(([n,m])=>{const i=m.dates.indexOf(today);
-      return {n,l:i<0?0:(m.leads[i]||0),s:i<0?0:(m.spend[i]||0)};})
-    .filter(x=>x.l>0||x.s>0).sort((a,b)=>b.s-a.s);
-  const perTStr=perT.length?`<br>По менеджерах: ${perT.map(x=>`${x.n} <b>${x.l}</b> л · <b>${fmt(x.s,0)}</b>`).join(' · ')}`:'';
+      return {n,b:bOf[n]||0,l:i<0?0:(m.leads[i]||0),s:i<0?0:(m.spend[i]||0)};})
+    .filter(x=>x.b>0||x.l>0||x.s>0).sort((a,b)=>(b.s-a.s)||(b.b-a.b));
+  const perTStr=perT.length?'<br>'+perT.map(x=>`<span style="white-space:nowrap"><b>${x.n}</b>: записів <b>${x.b}</b> · `+
+      `лідів <b>${x.l}</b>${x.l?` по <b>${fmt(x.s/x.l)}</b>`:''} · витрачено <b>${fmt(x.s,0)}</b></span>`).join(' &nbsp;|&nbsp; '):'';
   document.getElementById('todayStrip').innerHTML=
     `⏳ <b>Сьогодні (${dd(today)}) — день ще неповний</b>, дані Meta і записи доходять із затримкою: `+
-    `ліди <b>${tLeads}</b> · витрати <b>${fmt(tSpend)}</b> · нових записів сьогодні: ${bookStr}${remStr}. `+
+    `нових записів <b>${tB}</b> · лідів <b>${tLeads}</b>${tLeads?` по <b>${fmt(tSpend/tLeads)}</b>`:''} · витрачено <b>${fmt(tSpend)}</b>${remStr}. `+
     `Для рішень дивись «Вчора» — це перший повний день.${perTStr}`;
 
   // ---- періоди ----
