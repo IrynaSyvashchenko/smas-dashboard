@@ -655,6 +655,45 @@ def card_status(c):
         return "запис (прийшов)"          # «Прийшов» = записався і прийшов
     return str(st.get("title") or "").strip().lower()
 
+CARD_UTM = ("utm_campaign", "utm_term", "utm_content", "utm_source")
+
+def fold_chat_cards(cards):
+    """Одна людина = одна картка. Адмін інколи створює з переписки ще й картку «Чат з …»
+    (без utm) — буває, в чужій воронці: 17.12 клієнтка з форми Відня отримала другу картку
+    «Запис» у Тернополі, і ад-сет Відня показав 1 лід і 2 записи. Картку без utm, у якої за
+    тим самим телефоном є картка з форми/квіза (створена від 7 днів раніше до 2 днів пізніше),
+    не рахуємо: лід і запис лишаються в напрямку форми. Запис, поставлений лише на ручній
+    картці, переноситься на картку форми. Картки з utm не згортаються ніколи: це окремі заявки.
+    -> (картки без дублів, {id картки форми: статус запису}, скільки згорнуто)"""
+    def _day(c):
+        try:
+            return datetime.date.fromisoformat(_kyiv_iso(c.get("created_at"))[:10])
+        except Exception:
+            return None
+    forms = {}
+    for c in cards:
+        if any(c.get(k) for k in CARD_UTM) and card_manager(c):
+            ph = card_phone(c)
+            if ph and _day(c):
+                forms.setdefault(ph, []).append(c)
+    keep, moved, folded = [], {}, 0
+    for c in cards:
+        best = None
+        if not any(c.get(k) for k in CARD_UTM) and card_manager(c):
+            d = _day(c)
+            near = [(abs((d - _day(f)).days), i, f)
+                    for i, f in enumerate(forms.get(card_phone(c)) or [])
+                    if d and -2 <= (d - _day(f)).days <= 7]
+            best = min(near)[2] if near else None
+        if best is None:
+            keep.append(c)
+            continue
+        folded += 1
+        st = card_status(c)
+        if is_booked({"статус_crm": st}) and not is_booked({"статус_crm": card_status(best)}):
+            moved[best.get("id")] = st
+    return keep, moved, folded
+
 def fetch_keycrm():
     """Картки KeyCRM з KEYCRM_SINCE -> ({напрямок: [рядки як у CRM-вкладці]}, {phone9: hit}, stats).
     None, якщо ключа немає. Виняток = KeyCRM недоступний (записи тоді лишаються з минулого запуску)."""
@@ -672,9 +711,14 @@ def fetch_keycrm():
             break
         page += 1
         time.sleep(1.1)
+    cards, moved, folded = fold_chat_cards(cards)
+    if folded:
+        print("  KeyCRM: ручних карток-дублів згорнуто %d (записів перенесено на картку форми: %d)"
+              % (folded, len(moved)))
     rows_by, hits, stats = {}, {}, {}
     for c in cards:
         m = card_manager(c)
+        st = moved.get(c.get("id")) or card_status(c)
         ph = card_phone(c)
         if m == "Инста Стамбул" and not ph and c.get("id"):
             # картка з переписки Direct («Чат з …») телефону не має — рахуємо її за id картки
@@ -684,7 +728,7 @@ def fetch_keycrm():
             continue
         ct = _kyiv_iso(c.get("created_at"))
         rows_by.setdefault(m, []).append({"created_time": ct, "phone_number": ph,
-                                          "статус_crm": card_status(c), "_crm": True})
+                                          "статус_crm": st, "_crm": True})
         cur_h = hits.get(ph)
         if cur_h is None or ct[:10] > cur_h.get("ct", ""):
             hits[ph] = {"m": m, "ct": ct[:10], "ad_id": "", "adset_id": "",
@@ -693,7 +737,7 @@ def fetch_keycrm():
                         "quiz": m == "Стомат Квіз", "byname": bool(c.get("utm_term"))}
         s = stats.setdefault(m, {"cards": 0, "booked": 0, "last": ""})
         s["cards"] += 1
-        if is_booked({"статус_crm": card_status(c)}):
+        if is_booked({"статус_crm": st}):
             s["booked"] += 1
         if ct > s["last"]:
             s["last"] = ct[:16]
@@ -855,6 +899,35 @@ def compute_bookings(raw_idx, crm_rows=None):
 def _in_period(cd, dfrom, dto):
     return bool(cd) and dfrom <= cd <= dto
 
+def attributed_leads(bk, raw_map):
+    """Ліди для таблиць ад-сетів і креативів: [(лід, привʼязка до оголошення)].
+    Оголошення шукаємо за телефоном, а той самий телефон буває в кількох напрямках (лід-форма
+    + квіз, картка в чужій воронці) — тоді одне оголошення отримувало одну людину двічі.
+    Тут людина рахується раз: береться лід напрямку, з якого прийшла реклама; збіг з іншого
+    напрямку (±2 дні) лише додає позначку запису. Лід, що є тільки в іншому напрямку
+    (картку перенесли), лишається."""
+    by_ph = {}
+    for mgr in (bk or {}):
+        for L in (bk.get(mgr, {}) or {}).get("leadsQ", []):
+            if L.get("cd") and raw_map.get(L["ph"]):
+                by_ph.setdefault(L["ph"], []).append((mgr, L))
+    out = []
+    for ph, items in by_ph.items():
+        hit = raw_map[ph]
+        own = [dict(L) for m, L in items if m == hit.get("m")]
+        for m, L in items:
+            if m == hit.get("m"):
+                continue
+            d = datetime.date.fromisoformat(L["cd"])
+            twin = next((o for o in own if o.get("_m") != m
+                         and abs((datetime.date.fromisoformat(o["cd"]) - d).days) <= 2), None)
+            if twin is None:
+                own.append(dict(L, _m=m))
+            elif L["bk"] and not twin["bk"]:
+                twin.update(bk=True, bad=False, nr=False)
+        out += [(o, hit) for o in own]
+    return out
+
 # ---------------- ад-сети / креативи по періодах ----------------
 def build_adsets(periods, bk, raw_map):
     liveA = ({str(x.get("id")) for x in _graph_all("adsets", "id,effective_status")
@@ -911,22 +984,18 @@ def build_adsets(periods, bk, raw_map):
                 c = [a_id for a_id in c if str(agg[a_id].get("campaign") or "").strip().lower() == camp] or c
             return c[0] if c else ""
         qmap = {}
-        for mgr in (bk or {}):
-            for L in (bk.get(mgr, {}) or {}).get("leadsQ", []):
-                if not _in_period(L["cd"], dfrom, dto):
-                    continue
-                hit = raw_map.get(L["ph"])
-                if not hit:
-                    continue
-                aid_h = hit["adset_id"] or (_quiz_adset(hit, L["cd"]) if hit.get("quiz") else
-                                            (_byname_adset(hit) if hit.get("byname") else ""))
-                if not aid_h:
-                    continue
-                q = qmap.setdefault(aid_h, {"leads": 0, "bad": 0, "noresp": 0, "book": 0})
-                q["leads"] += 1
-                if L["bad"]: q["bad"] += 1
-                if L["nr"]:  q["noresp"] += 1
-                if L["bk"]:  q["book"] += 1
+        for L, hit in attributed_leads(bk, raw_map):
+            if not _in_period(L["cd"], dfrom, dto):
+                continue
+            aid_h = hit["adset_id"] or (_quiz_adset(hit, L["cd"]) if hit.get("quiz") else
+                                        (_byname_adset(hit) if hit.get("byname") else ""))
+            if not aid_h:
+                continue
+            q = qmap.setdefault(aid_h, {"leads": 0, "bad": 0, "noresp": 0, "book": 0})
+            q["leads"] += 1
+            if L["bad"]: q["bad"] += 1
+            if L["nr"]:  q["noresp"] += 1
+            if L["bk"]:  q["book"] += 1
         res = []
         for aid, a in agg.items():
             sp = round(a["spend"], 2); ld = a["leads"]
@@ -1033,17 +1102,13 @@ def build_creatives(periods, bk, raw_map):
                 c = [a_id for a_id in c if str(agg[a_id].get("campaign") or "").strip().lower() == camp] or c
             return c[0] if c else None
         bmap = {}
-        for mgr in (bk or {}):
-            for L in (bk.get(mgr, {}) or {}).get("leadsQ", []):
-                if not L["bk"] or not _in_period(L["cd"], dfrom, dto):
-                    continue
-                hit = raw_map.get(L["ph"])
-                if not hit:
-                    continue
-                aid_h = hit["ad_id"] or (_quiz_ad(hit, L["cd"]) if hit.get("quiz") else
-                                         (_byname_ad(hit) if hit.get("byname") else None))
-                if aid_h:
-                    bmap[aid_h] = bmap.get(aid_h, 0) + 1
+        for L, hit in attributed_leads(bk, raw_map):
+            if not L["bk"] or not _in_period(L["cd"], dfrom, dto):
+                continue
+            aid_h = hit["ad_id"] or (_quiz_ad(hit, L["cd"]) if hit.get("quiz") else
+                                     (_byname_ad(hit) if hit.get("byname") else None))
+            if aid_h:
+                bmap[aid_h] = bmap.get(aid_h, 0) + 1
         try:
             ranks = fetch_rankings(dfrom, dto)
         except Exception as e:
