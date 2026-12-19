@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-Дашборд №2: кабінети ad5 (act_1483053046124984) і ad6 (act_1667718068170132) — Стомат Київ
+Дашборд №2: кабінети ad5 (act_1483053046124984), ad6 (act_1667718068170132) і ad7
+(act_1144414661687677) — Стомат Київ
 (вініри) + СМАС Відень (+ майбутні СМАС Київ / Тернопіль). Окремий конвеєр, той самий принцип, що й
 refresh_dashboard.py: Meta Graph API (METAТОКEN) + Google-таблиця «Лиды Анна Олеговна»
 через Apps Script-міст. Пише vena/data.json.
@@ -58,10 +59,11 @@ ACCOUNT    = "1483053046124984"          # кабінет ad5 (Анна Олег
 # 09.12: у ad6 також стомат Київ — РК 8.12_stomatologia_Kyiv (лід-форма 8.12_board_25-45_W,
 # форма та сама 14.08_Kyiv_vinery_1q + квіз-ад-сет 8.12_quiz_…). Назви за тими ж правилами,
 # тож картки «Стомат Київ» / «Стомат Квіз» зводять обидва кабінети без окремої логіки.
-ACCOUNTS   = [ACCOUNT, "1667718068170132"]   # ad5, ad6
+# 19.12: ad7 — квіз стомату (18.12_stomatologia_Kyiv_ad7) і Відень (19.12_Vienna_smas_ad7), показ з 20.12.
+ACCOUNTS   = [ACCOUNT, "1667718068170132", "1144414661687677"]   # ad5, ad6, ad7
 # З якої дати в додатковому кабінеті взагалі є дані (ad6 створено 08.12): старіші дні не питаємо,
 # а періоди цілком до цієї дати (минулий місяць) для нього пропускаються.
-ACC_SINCE  = {"1667718068170132": "2026-12-08"}
+ACC_SINCE  = {"1667718068170132": "2026-12-08", "1144414661687677": "2026-12-19"}
 DAILY_FIX_MAX_DAYS = 62    # стеля поденного перезапиту (див. _fix_daily_spend)
 DATE_FROM  = "2026-08-15"                # старт Ірини в цьому кабінеті
 TZ         = _eu_zone("Europe/Kyiv", 2)   # Київ: літо +3 / зима +2 (фіксований +3 після 25.10 зсував добу)
@@ -532,6 +534,10 @@ def is_bad(r):
 def is_noresp(r):
     s = _last_status(r); return any(k in s for k in NORESP_KW)
 
+# Усі привʼязки телефону до реклами: phone9 -> [{m, ct, ad_id, ...}, …] (сирі вкладки, квіз, KeyCRM).
+# raw_idx тримає лише останню, а людина може прийти кілька разів з різної реклами.
+AD_LINKS = {}
+
 def fetch_raw_index():
     """Сирі вкладки (fbS/fbV/...) -> phone9: {m, ct, ad_id, adset_id, ad, adset}.
     Використовується і для атрибуції ад-сетів/креативів, і щоб датувати рядки
@@ -554,10 +560,12 @@ def fetch_raw_index():
             ad_id = _strip_id_prefix(r.get("ad_id"))
             as_id = _strip_id_prefix(r.get("adset_id"))
             cur = idx.get(ph)
+            h = {"m": m, "ct": ct, "ad_id": ad_id, "adset_id": as_id,
+                 "ad": str(r.get("ad_name") or ""),
+                 "adset": str(r.get("adset_name") or "")}
+            AD_LINKS.setdefault(ph, []).append(h)
             if cur is None or (ct and ct > cur.get("ct", "")):
-                idx[ph] = {"m": m, "ct": ct, "ad_id": ad_id, "adset_id": as_id,
-                           "ad": str(r.get("ad_name") or ""),
-                           "adset": str(r.get("adset_name") or "")}
+                idx[ph] = h
             n += 1
         stats[name] = {"rows": n, "last_lead": last}
         print("  сира вкладка %-6s -> %d лідів (останній %s)" % (name, n, last or "?"))
@@ -580,10 +588,12 @@ def fetch_raw_index():
             if ct and ct > last:
                 last = ct
             cur = idx.get(ph)
+            h = {"m": "Стомат Квіз", "ct": ct, "ad_id": "", "adset_id": "",
+                 "ad": str(r.get("utm_content") or ""),
+                 "adset": str(r.get("utm_term") or ""), "quiz": True}
+            AD_LINKS.setdefault(ph, []).append(h)
             if cur is None or (ct and ct > cur.get("ct", "")):
-                idx[ph] = {"m": "Стомат Квіз", "ct": ct, "ad_id": "", "adset_id": "",
-                           "ad": str(r.get("utm_content") or ""),
-                           "adset": str(r.get("utm_term") or ""), "quiz": True}
+                idx[ph] = h
             n += 1
         stats["Квіз Ирина"] = {"rows": n, "last_lead": last, "since_base": since}
         print("  квіз-вкладка       -> %d лідів (останній %s)" % (n, last or "?"))
@@ -730,11 +740,13 @@ def fetch_keycrm():
         rows_by.setdefault(m, []).append({"created_time": ct, "phone_number": ph,
                                           "статус_crm": st, "_crm": True})
         cur_h = hits.get(ph)
+        h = {"m": m, "ct": ct[:10], "ad_id": "", "adset_id": "",
+             "ad": str(c.get("utm_content") or ""), "adset": str(c.get("utm_term") or ""),
+             "campaign": str(c.get("utm_campaign") or ""),
+             "quiz": m == "Стомат Квіз", "byname": bool(c.get("utm_term"))}
+        AD_LINKS.setdefault(ph, []).append(h)
         if cur_h is None or ct[:10] > cur_h.get("ct", ""):
-            hits[ph] = {"m": m, "ct": ct[:10], "ad_id": "", "adset_id": "",
-                        "ad": str(c.get("utm_content") or ""), "adset": str(c.get("utm_term") or ""),
-                        "campaign": str(c.get("utm_campaign") or ""),
-                        "quiz": m == "Стомат Квіз", "byname": bool(c.get("utm_term"))}
+            hits[ph] = h
         s = stats.setdefault(m, {"cards": 0, "booked": 0, "last": ""})
         s["cards"] += 1
         if is_booked({"статус_crm": st}):
@@ -899,13 +911,37 @@ def compute_bookings(raw_idx, crm_rows=None):
 def _in_period(cd, dfrom, dto):
     return bool(cd) and dfrom <= cd <= dto
 
+def _days_apart(a, b):
+    try:
+        return abs((datetime.date.fromisoformat(a[:10]) - datetime.date.fromisoformat(b[:10])).days)
+    except Exception:
+        return None
+
+def nearest_link(ph, m, cd):
+    """Привʼязка до реклами саме цієї заявки: той самий напрямок, дата ±2 дні;
+    перевага — та, що має ad_id (сира вкладка Meta), далі найближча. None = такої немає."""
+    best, key = None, None
+    for h in AD_LINKS.get(ph, []):
+        if h.get("m") != m or not (h.get("ad_id") or h.get("adset_id") or h.get("quiz") or h.get("byname")):
+            continue
+        gap = _days_apart(cd, h.get("ct") or "")
+        if gap is None or gap > 2:
+            continue
+        k = (gap > 1, not h.get("ad_id"), not h.get("adset"), gap)   # ±1 доба = різні пояси джерел
+        if key is None or k < key:
+            best, key = h, k
+    return best
+
 def attributed_leads(bk, raw_map):
     """Ліди для таблиць ад-сетів і креативів: [(лід, привʼязка до оголошення)].
     Оголошення шукаємо за телефоном, а той самий телефон буває в кількох напрямках (лід-форма
     + квіз, картка в чужій воронці) — тоді одне оголошення отримувало одну людину двічі.
     Тут людина рахується раз: береться лід напрямку, з якого прийшла реклама; збіг з іншого
     напрямку (±2 дні) лише додає позначку запису. Лід, що є тільки в іншому напрямку
-    (картку перенесли), лишається."""
+    (картку перенесли), лишається.
+    Кілька заявок однієї людини в різні дні = кожна йде до СВОЄЇ реклами (nearest_link). 18.12:
+    людина пройшла квіз 05.12, а 18.12 записалась через лід-форму — і новий квіз-ад-сет
+    показав чужий лід і чужий запис, бо на телефон була одна привʼязка без перевірки дати."""
     by_ph = {}
     for mgr in (bk or {}):
         for L in (bk.get(mgr, {}) or {}).get("leadsQ", []):
@@ -915,17 +951,25 @@ def attributed_leads(bk, raw_map):
     for ph, items in by_ph.items():
         hit = raw_map[ph]
         own = [dict(L) for m, L in items if m == hit.get("m")]
+        link = {id(o): nearest_link(ph, hit.get("m"), o["cd"]) or hit for o in own}
+        moved = not own                    # свого ліда немає -> картку могли перенести в іншу воронку
         for m, L in items:
             if m == hit.get("m"):
                 continue
             d = datetime.date.fromisoformat(L["cd"])
             twin = next((o for o in own if o.get("_m") != m
                          and abs((datetime.date.fromisoformat(o["cd"]) - d).days) <= 2), None)
-            if twin is None:
-                own.append(dict(L, _m=m))
-            elif L["bk"] and not twin["bk"]:
-                twin.update(bk=True, bad=False, nr=False)
-        out += [(o, hit) for o in own]
+            if twin is not None:
+                if L["bk"] and not twin["bk"]:
+                    twin.update(bk=True, bad=False, nr=False)
+                continue
+            h = nearest_link(ph, m, L["cd"])
+            if h is None and moved and (_days_apart(L["cd"], hit.get("ct") or "") or 0) <= 7:
+                h = hit
+            if h is not None:
+                o = dict(L, _m=m)
+                own.append(o); link[id(o)] = h
+        out += [(o, link[id(o)]) for o in own]
     return out
 
 # ---------------- ад-сети / креативи по періодах ----------------
@@ -1242,7 +1286,7 @@ def main():
     # тому чесно позначаємо «stale» — сайт і бриф покажуть алерт замість тихого замерзання
     out["metaSource"] = "graph" if rows is not None else "graph-stale"
     out["metaToken"]  = meta_token_info()
-    out["periodNote"] = "кабінети ad5 + ad6 · дані з 15.08 (старт Ірини) · оновлюється кожні 2 год"
+    out["periodNote"] = "кабінети ad5 + ad6 + ad7 · дані з 15.08 (старт Ірини) · оновлюється кожні 2 год"
 
     if rows is not None:
         lead_spend = {m: {} for m in out["managers"]}
