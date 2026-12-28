@@ -143,7 +143,8 @@ const dd=s=>s.slice(8,10)+'.'+s.slice(5,7);
 const addD=(s,n)=>{const d=new Date(s+'T00:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10)};
 Chart.defaults.color='#8b96ab';Chart.defaults.borderColor='#2a3550';
 
-fetch('data.json?t='+Date.now()).then(r=>r.json()).then(D=>{
+Promise.all([fetch('data.json?t='+Date.now()).then(r=>r.json()),
+  fetch('visits.json?t='+Date.now()).then(r=>r.ok?r.json():{}).catch(()=>({}))]).then(([D,VIS])=>{
   const srcNote=D.metaSource?(D.metaSource==='graph'?' · Meta: Graph API ✅':(/stale/.test(D.metaSource)?' · ⚠️ Meta не відповідає — витрати/ліди застигли':' · Meta: Windsor (fallback)')):'';
   document.getElementById('updated').textContent='Оновлено: '+new Date(D.updated).toLocaleString('uk-UA')+' · '+D.periodNote+srcNote;
 
@@ -178,6 +179,18 @@ fetch('data.json?t='+Date.now()).then(r=>r.json()).then(D=>{
       return a+q.dates.reduce((x,d,i)=>x+(p.pred(d)?(q.spend[i]||0):0),0);},0);};
   const factLbl=(name)=>{const g=FG[name];
     return (g&&g.length>1)?' <span style="color:var(--mut);font-weight:400">(лід-форма + квіз)</span>':'';};
+
+  // дійшли до клініки (Altegio, visits.json): лише повні календарні місяці, за датою візиту
+  const visMonth=p=>p.qk==='pmonth'?pmPref:(p.qk==='month'?monthPref:null);
+  const visRows=(name,p)=>{
+    const v=(VIS[visMonth(p)]||{})[name]; if(!v||!v.people) return '';
+    const sp=(v.group||[name]).reduce((a,n)=>{const q=M[n]; if(!q) return a;
+      return a+q.dates.reduce((x,d,i)=>x+(p.pred(d)?(q.spend[i]||0):0),0);},0);
+    const mut=t=>` <span style="color:var(--mut);font-weight:400">${t}</span>`;
+    return `<div class="row"><span class="l">Дійшли · Altegio${v.lbl?mut('('+v.lbl+')'):''}</span><b>${v.came} з ${v.people}${mut(Math.round(v.came/v.people*100)+'%')}</b></div>`+
+      (v.came&&sp?`<div class="row"><span class="l">Ціна того, хто дійшов</span><b>${fmt(sp/v.came)}</b></div>`:'')+
+      (v.inst!=null?`<div class="row"><span class="l">— дійшли: консультація / установка</span><b>${v.kons} / ${v.inst}</b></div>`:'');
+  };
 
   // ---- сьогодні: окрема чесна смужка (день ще неповний) ----
   const sumAll=(key,pred)=>Object.values(M).reduce((s,m)=>s+m.dates.reduce((a,d,i)=>a+(pred(d)?(m[key][i]||0):0),0),0);
@@ -518,6 +531,7 @@ fetch('data.json?t='+Date.now()).then(r=>r.json()).then(D=>{
         <div class="row"><span class="l">CPA · по таблиці лідів</span><b${cCol?` style="color:${cCol}"`:''}>${fmt(cpa)}</b></div>`
         :`<div class="row"><span class="l">Записи</span><b>${bk}</b></div>`}
         ${konsRows(name,m,p,sp)}
+        ${visRows(name,p)}
         <div class="row"><span class="l">Конверсія в запис</span><b>${conv}</b></div>
         ${isInst(name)?'<div class="row"><span class="l">Канал</span><b>Instagram Direct</b></div>':''}
         ${roasRows(m,sp,bk)}
@@ -815,6 +829,7 @@ fetch('data.json?t='+Date.now()).then(r=>r.json()).then(D=>{
     '<b>Без реакції</b> (не прочитав, не взяв слухавку, ігнор) → людина лишила номер і зникла: проблема <b>креативу/оферу</b>, а не адміна. '+
     '<b>Ліквід</b> = реально вийшли на контакт.<br>'+
     '<b>ROAS (оцінка)</b> = записи × середній чек / витрати — орієнтир, бо запис ще не оплачена процедура. Чеки: Стомат Київ = 39 990 грн за 18 вінірів (~$956); Відень = 149 €; СМАС Київ, Тернопіль і Харків = 2 499 грн (~$60).<br>'+
+    '«Дійшли · Altegio» — журнал клініки за датою візиту: унікальні люди, у яких хоч один запис не червоний. Це всі записані в журналі, не лише з реклами; оновлюється вручну раз на місяць.<br>'+
     'Розбивка записів у картках Стомату/Квіза («— на консультацію» / «— на установку») — зі статусів адміна «Запись консультация» і «Запись установка». Показуємо тільки кількість: бюджет кампанії один на обидва типи, тож ділити його окремо на консультації й окремо на установки некоректно. Запис без типу рахується лише в «Записи» загалом.<br>'+
     'Алерти про ціну запису (💰) рахуються за останні 7 днів і порівнюються з чеком напрямку (попередження ≥ 15% чека, критично ≥ 25%).<br>'+
     'Записи: вкладки «Стомат Ирина» і «Вена Ирина» таблиці «Лиды Анна Олеговна»; атрибуція до ад-сета/креативу — по телефону через сирі вкладки fbS/fbV. Ліди з <b>квіза</b> (viniry-kyiv.adsquiz.io) падають в ADS Quiz — щоб вони теж рахувались у записах, адмін має вносити їх у вкладку «Стомат Ирина».<br>'+
