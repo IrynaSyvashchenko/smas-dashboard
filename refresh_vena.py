@@ -423,12 +423,31 @@ def fetch_meta():
         print("meta FAIL (перевір, що META_TOKEN бачить act_%s):" % ACCOUNT, str(e)[:300])
         return None
 
-def _graph_all(edge, fields, extra=None):
+_ACC_LIVE = {}
+
+def _acc_live(acc):
+    """False, якщо кабінет не крутить рекламу (борг, вимкнено): його ад-сети Meta
+    все одно віддає як ACTIVE. 1 = активний, 9 = пільговий період (ще крутиться)."""
+    if acc not in _ACC_LIVE:
+        try:
+            q = urllib.parse.urlencode({"fields": "account_status", "access_token": META_TOKEN})
+            st = int(http_json("%s/act_%s?%s" % (GRAPH_API, acc, q)).get("account_status") or 1)
+            _ACC_LIVE[acc] = st in (1, 9)
+            if not _ACC_LIVE[acc]:
+                print("  act_%s: account_status=%s, реклама стоїть -> не показую як активну" % (acc, st))
+        except Exception as e:
+            print("  account_status act_%s FAIL (вважаю активним):" % acc, str(e)[:120])
+            _ACC_LIVE[acc] = True
+    return _ACC_LIVE[acc]
+
+def _graph_all(edge, fields, extra=None, live_only=False):
     params = {"fields": fields, "limit": "200", "access_token": META_TOKEN}
     if extra:
         params.update(extra)
     out = []
     for acc in ACCOUNTS:
+        if live_only and not _acc_live(acc):
+            continue
         url = "%s/act_%s/%s?%s" % (GRAPH_API, acc, edge, urllib.parse.urlencode(params))
         got = []
         try:
@@ -974,7 +993,7 @@ def attributed_leads(bk, raw_map):
 
 # ---------------- ад-сети / креативи по періодах ----------------
 def build_adsets(periods, bk, raw_map):
-    liveA = ({str(x.get("id")) for x in _graph_all("adsets", "id,effective_status")
+    liveA = ({str(x.get("id")) for x in _graph_all("adsets", "id,effective_status", live_only=True)
               if x.get("effective_status") == "ACTIVE"} if META_TOKEN else None)
     out = {}
     for key, (dfrom, dto) in periods.items():
@@ -1087,7 +1106,7 @@ def fetch_rankings(dfrom, dto):
     return out
 
 def build_creatives(periods, bk, raw_map):
-    live = ({str(x.get("id")) for x in _graph_all("ads", "id,effective_status")
+    live = ({str(x.get("id")) for x in _graph_all("ads", "id,effective_status", live_only=True)
              if x.get("effective_status") == "ACTIVE"} if META_TOKEN else None)
     out = {}
     for key, (dfrom, dto) in periods.items():
@@ -1200,7 +1219,8 @@ def fetch_scaling():
     if not META_TOKEN:
         return None
     adsets = _graph_all("adsets", "id,name,daily_budget,lifetime_budget,start_time,end_time,"
-                                  "effective_status,created_time,campaign{id,name,daily_budget}")
+                                  "effective_status,created_time,campaign{id,name,daily_budget}",
+                        live_only=True)
     events = {}
     try:
         for ev in _graph_all("activities", "event_time,event_type,object_id,extra_data",
