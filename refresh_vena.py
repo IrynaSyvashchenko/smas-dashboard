@@ -624,6 +624,8 @@ def _book_kind(r):
     """Тип запису зі статусу: «Запись консультация» -> kons, «Запись установка» -> inst.
     Викликається лише для лідів, що вже пройшли is_booked(). Запис без типу -> None
     (рахується в записах загалом, але не в розбивці)."""
+    if r.get("тип_crm"):
+        return r["тип_crm"]              # поле «Тип запису» у картці KeyCRM
     for sf in ("статус", "статус_", "lead_status"):
         s = str(r.get(sf) or "").lower()
         if "запис" not in s:
@@ -684,6 +686,18 @@ def card_status(c):
         return "запис (прийшов)"          # «Прийшов» = записався і прийшов
     return str(st.get("title") or "").strip().lower()
 
+def card_kind(c):
+    """Поле картки KeyCRM «Тип запису» (список: Консультація / Установка) -> kons | inst | "".
+    Стрічку коментарів картки API не віддає, тому тип беремо лише з поля."""
+    for f in c.get("custom_fields") or []:
+        if not re.match(r"\s*тип\s+запис", str(f.get("name") or "").lower()):
+            continue
+        v = json.dumps(f.get("value"), ensure_ascii=False).lower()
+        kons, inst = "консульт" in v, "установ" in v or "встановл" in v
+        if kons != inst:
+            return "inst" if inst else "kons"
+    return ""
+
 CARD_UTM = ("utm_campaign", "utm_term", "utm_content", "utm_source")
 
 def fold_chat_cards(cards):
@@ -706,6 +720,7 @@ def fold_chat_cards(cards):
             if ph and _day(c):
                 forms.setdefault(ph, []).append(c)
     keep, moved, folded = [], {}, 0
+    kinds = {}
     for c in cards:
         best = None
         if not any(c.get(k) for k in CARD_UTM) and card_manager(c):
@@ -721,6 +736,10 @@ def fold_chat_cards(cards):
         st = card_status(c)
         if is_booked({"статус_crm": st}) and not is_booked({"статус_crm": card_status(best)}):
             moved[best.get("id")] = st
+        if card_kind(c):
+            kinds[best.get("id")] = card_kind(c)
+    for f in keep:                       # тип, поставлений лише на ручній картці
+        f["_kind"] = card_kind(f) or kinds.get(f.get("id")) or ""
     return keep, moved, folded
 
 def fetch_keycrm():
@@ -732,7 +751,7 @@ def fetch_keycrm():
     flt = urllib.parse.quote("%s, %s" % (KEYCRM_SINCE, now))
     cards, page = [], 1
     while page <= 200:
-        p = _kc_get("/pipelines/cards?limit=50&page=%d&include=contact.client,status"
+        p = _kc_get("/pipelines/cards?limit=50&page=%d&include=contact.client,status,custom_fields"
                     "&filter%%5Bcreated_between%%5D=%s" % (page, flt))
         d = p.get("data") or []
         cards += d
@@ -757,7 +776,8 @@ def fetch_keycrm():
             continue
         ct = _kyiv_iso(c.get("created_at"))
         rows_by.setdefault(m, []).append({"created_time": ct, "phone_number": ph,
-                                          "статус_crm": st, "_crm": True})
+                                          "статус_crm": st, "_crm": True,
+                                          "тип_crm": c.get("_kind") or ""})
         cur_h = hits.get(ph)
         h = {"m": m, "ct": ct[:10], "ad_id": "", "adset_id": "",
              "ad": str(c.get("utm_content") or ""), "adset": str(c.get("utm_term") or ""),
@@ -805,6 +825,8 @@ def merge_crm(rows, crm_rows):
         if best is not None:
             best["статус_crm"] = c["статус_crm"]
             best["_crm_merged"] = True
+            if c.get("тип_crm"):
+                best["тип_crm"] = c["тип_crm"]
         else:
             extra.append(c)
     return list(rows) + extra
